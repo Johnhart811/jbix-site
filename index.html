@@ -58,6 +58,15 @@ button:disabled{opacity:.5}
 .warn{background:var(--ambersoft);color:#6b4500;border-radius:12px;padding:10px 12px;font-size:13.5px;margin:0 0 12px}
 .switch{display:flex;gap:6px;margin:4px 0 6px}.switch button{min-height:36px;padding:4px 12px;font-size:13px}
 .switch button.on{background:var(--navy2);border-color:var(--navy2);color:#fff}.switch button:not(.on){background:#fff;color:var(--ink2);border-color:#cfd4e2}
+.scan{position:relative;border-radius:16px;overflow:hidden;background:#000;aspect-ratio:3/4;margin:0 0 12px}
+.scan video{width:100%;height:100%;object-fit:cover;display:block}
+.scan .frame{position:absolute;inset:14%;border:3px solid rgba(255,255,255,.85);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.25)}
+.scan .ring{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(15,22,45,.82);color:#fff;border-radius:999px;padding:8px 16px;font-weight:700;font-size:15px}
+.pieces{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:8px 0 4px}
+.pieces i{width:14px;height:14px;border-radius:50%;background:#d5dbe8;display:block;transition:background .25s,transform .25s}
+.pieces i.got{background:#1f9d55;transform:scale(1.15)}
+.big{width:100%;padding:16px;font-size:17px;margin:0 0 10px}
+.linkish{display:block;text-align:center;color:var(--navy2);text-decoration:underline;padding:6px;font-size:14px;width:100%;cursor:pointer}
 @media (prefers-reduced-motion:no-preference){.line,.card{transition:border-color .2s,box-shadow .2s}}
 </style>
 </head>
@@ -72,8 +81,9 @@ button:disabled{opacity:.5}
    Release 12.7: each pack belongs to one person and carries their own code. Every capture is signed with it when it is
    sent, so Banker Books knows who measured and refuses anything from a revoked person. A pack works for 31 days.
    A staff pack has no rand amounts in it, so the phone shows only the previous and current % and quantities. */
-const FORMAT_CAPTURE = "jbix-subby-capture/2", FORMAT_PACK = "jbix-subby-pack/2";
-const MAX_SEND_BYTES = 35 * 1024 * 1024;
+const FORMAT_CAPTURE = "jbix-subby-capture/2", FORMAT_PACK = "jbix-subby-pack/2", FORMAT_BUNDLE = "jbix-subby-bundle/1";
+const FRAME_PREFIX = "JBXP1";   /* 12.8: one piece of a pack on the laptop's moving QR code */
+const MAX_SEND_BYTES = 35 * 1024 * 1024, MAX_BUNDLE_BYTES = 300 * 1024 * 1024;
 const $ = (s, r) => (r || document).querySelector(s);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const R = (c) => { const neg = c < 0, [w, d] = (Math.abs(c) / 100).toFixed(2).split("."); return (neg ? "-R " : "R ") + w.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + d; };
@@ -91,7 +101,7 @@ async function hmacHex(keyHex, text) {
   const k = await crypto.subtle.importKey("raw", raw, {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
   return hex(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(text)));
 }
-function toast(t) { const x = document.createElement("div"); x.className = "toast"; x.textContent = t; document.body.append(x); setTimeout(() => x.remove(), 3200); }
+function toast(t) { document.querySelectorAll(".toast").forEach((o) => o.remove()); const x = document.createElement("div"); x.className = "toast"; x.textContent = t; document.body.append(x); setTimeout(() => x.remove(), 3200); }
 
 /* ---------- storage: IndexedDB (survives closing the app and restarting the phone) ---------- */
 let DB;
@@ -146,13 +156,14 @@ function lineCalc(l, e) {
 
 /* ---------- screens ---------- */
 async function home() {
+  stopScan(); backBtn.onclick = () => home();
   SCREEN = "home"; CUR = null; backBtn.hidden = true; $("#title").textContent = "JBIX Site Capture"; bottom.hidden = true;
   PACK = await kvGet("pack");
   const caps = (await capAll()).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
   let h = "";
   if (!PACK) {
-    h += `<div class="card empty"><b>No contracts on this phone yet.</b><p class="muted">On the laptop, Banker Books, Subbies: press
-      <b>Make the phone pack</b>. Send the file to this phone (WhatsApp, email or OneDrive), then load it here.</p></div>`;
+    h += `<div class="card empty"><b>No contracts on this phone yet.</b><p class="muted">On the laptop: Banker Books, Subbies, Phone,
+      choose your name and press <b>Make the pack and show it</b>. Then tap <b>Scan pack</b> below and hold this phone up to the screen.</p></div>`;
   } else if (expiredAt(PACK.expires_at)) {
     h += `<div class="card"><div class="warn"><b>This phone pack expired on ${esc(day(PACK.expires_at))}.</b> You cannot start a new
       capture with it. Ask John for a new pack and load it below. Captures already saved can still be sent for 7 days.</div></div>`;
@@ -165,8 +176,12 @@ async function home() {
       <label for="sub">2. Subcontractor</label><select id="sub" disabled><option value="">Choose the project first</option></select>
       <div id="clist" class="list" style="margin-top:10px"></div></div>`;
   }
-  h += `<label class="addphoto" style="width:100%;margin:0 0 12px">${PACK ? "Load a newer phone pack" : "Load the phone pack"}
-    <input type="file" id="packfile" accept=".json,application/json"></label>`;
+  const unsent = caps.filter((c) => !c.sent_at);
+  if (unsent.length) h += `<button class="big" id="sendall">Send all (${unsent.length})</button>
+    <p class="muted small" style="margin:-4px 0 12px">Every capture not sent yet, in one file. Send it to the laptop with WhatsApp or LocalSend.</p>`;
+  h += `<button class="big ${unsent.length ? "ghost" : ""}" id="scanbtn">${PACK ? "Scan a new pack" : "Scan pack"}</button>
+    ${PACK ? `<p class="muted small" style="margin:-4px 0 6px">Before each measuring day, and after John approves claims: on the laptop, Make the pack and show it.</p>` : ""}
+    <label class="linkish">or load a pack from a file<input type="file" id="packfile" accept=".json,application/json" hidden></label>`;
   if (caps.length) {
     h += `<h2>Captures on this phone</h2>` + caps.map((c) => `<div class="card"><div class="row" style="align-items:center">
       <div><b>${esc(c.subby)}</b> <span class="muted small">${esc(c.trade)} &middot; ${esc(c.code)}</span><br>
@@ -178,6 +193,8 @@ async function home() {
   h += `<p class="muted small" style="text-align:center">Works with no signal. Everything is saved on this phone until you send it.</p>`;
   app.innerHTML = h;
   $("#packfile").onchange = loadPack;
+  $("#scanbtn").onclick = scanPack;
+  if ($("#sendall")) $("#sendall").onclick = sendAll;
   app.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => openCapture(b.dataset.open));
   app.querySelectorAll("[data-send]").forEach((b) => b.onclick = () => sendCapture(b.dataset.send));
   if (PACK) {
@@ -193,19 +210,83 @@ async function home() {
   }
 }
 
+async function acceptPack(p) {
+  if (p.format === "jbix-subby-pack/1") { toast("That is an old pack without a personal code. Ask John for a new pack."); return false; }
+  if (p.format !== FORMAT_PACK || !Array.isArray(p.contracts) || !p.measurer || !/^[0-9a-f]{64}$/.test(p.key || "")) { toast("That is not a JBIX phone pack."); return false; }
+  if (expiredAt(p.expires_at)) { toast(`That pack expired on ${day(p.expires_at)}. Ask John for a new one.`); return false; }
+  const keys = (await kvGet("keys")) || {};
+  keys[p.pack_id] = {key: p.key, id: p.measurer.id, name: p.measurer.name, expires_at: p.expires_at};   /* kept so saved captures can still be signed */
+  await kvSet("keys", keys); await kvSet("pack", p);
+  toast(`Loaded ${p.contracts.length} approved contract(s) for ${p.measurer.name}.`); return true;
+}
 async function loadPack(ev) {
   const f = ev.target.files[0]; if (!f) return;
-  try {
-    const p = JSON.parse(await f.text());
-    if (p.format === "jbix-subby-pack/1") return toast("That is an old pack without a personal code. Ask John for a new pack.");
-    if (p.format !== FORMAT_PACK || !Array.isArray(p.contracts) || !p.measurer || !/^[0-9a-f]{64}$/.test(p.key || "")) throw new Error("not a phone pack");
-    if (expiredAt(p.expires_at)) return toast(`That pack expired on ${day(p.expires_at)}. Ask John for a new one.`);
-    const keys = (await kvGet("keys")) || {};
-    keys[p.pack_id] = {key: p.key, id: p.measurer.id, name: p.measurer.name, expires_at: p.expires_at};   /* kept so saved captures can still be signed */
-    await kvSet("keys", keys); await kvSet("pack", p);
-    toast(`Loaded ${p.contracts.length} approved contract(s) for ${p.measurer.name}.`); home();
-  } catch (e) { toast("That file is not a JBIX phone pack."); }
+  try { if (await acceptPack(JSON.parse(await f.text()))) home(); }
+  catch (e) { toast("That file is not a JBIX phone pack."); }
 }
+
+/* ---------- 12.8: Scan pack. The laptop shows the pack as a moving QR code (JBXP1|pack|piece|pieces|text). The phone
+   collects every piece in any order, unzips the pack and loads it. Chrome's own reader first, jsQR when it is missing. ---------- */
+let SCAN = null;
+async function scanPack() {
+  SCREEN = "scan"; backBtn.hidden = false; bottom.hidden = true; $("#title").textContent = "Scan pack";
+  app.innerHTML = `<div class="scan"><video id="cam" playsinline muted></video><div class="frame"></div><div class="ring" id="ring">Point at the laptop screen</div></div>
+    <div class="pieces" id="pieces"></div><p class="muted small" style="text-align:center">Hold the phone about 30 cm from the screen.
+    The dots turn green as the pieces come in. It buzzes when the pack is in.</p><button class="ghost" id="stopscan" style="width:100%">Cancel</button>`;
+  $("#stopscan").onclick = () => { stopScan(); home(); };
+  backBtn.onclick = () => { stopScan(); home(); };
+  const st = {parts: {}, n: 0, pid: "", done: false, stream: null, timer: null};
+  SCAN = st;
+  try {
+    st.stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment", width: {ideal: 1280}, height: {ideal: 1280}}, audio: false});
+  } catch (e) { $("#ring").textContent = "The camera is blocked. Allow the camera for this app, or load a pack from a file."; return; }
+  const v = $("#cam"); v.srcObject = st.stream; await v.play().catch(() => {});
+  let detector = null;
+  try { if ("BarcodeDetector" in window && (await BarcodeDetector.getSupportedFormats()).includes("qr_code")) detector = new BarcodeDetector({formats: ["qr_code"]}); } catch (e) {}
+  if (!detector) await loadJsQR();
+  const cv = document.createElement("canvas"), g = cv.getContext("2d", {willReadFrequently: true});
+  const tick = async () => {
+    if (st.done || SCAN !== st) return;
+    try {
+      let texts = [];
+      if (v.readyState >= 2) {
+        if (detector) texts = (await detector.detect(v)).map((b) => b.rawValue);
+        else if (window.jsQR) {
+          const w = Math.min(720, v.videoWidth), h = Math.round(v.videoHeight * w / v.videoWidth);
+          cv.width = w; cv.height = h; g.drawImage(v, 0, 0, w, h);
+          const r = jsQR(g.getImageData(0, 0, w, h).data, w, h, {inversionAttempts: "dontInvert"}); if (r) texts = [r.data];
+        }
+      }
+      for (const t of texts) await takePiece(st, t);
+    } catch (e) {}
+    if (!st.done && SCAN === st) st.timer = setTimeout(tick, detector ? 60 : 90);
+  };
+  tick();
+}
+function stopScan() { if (SCAN) { SCAN.done = true; clearTimeout(SCAN.timer); if (SCAN.stream) SCAN.stream.getTracks().forEach((t) => t.stop()); SCAN = null; } }
+async function takePiece(st, t) {
+  const m = /^JBXP1\|([0-9a-f]{16})\|(\d+)\|(\d+)\|([A-Za-z0-9_=-]*)$/.exec(t || ""); if (!m) return;
+  const [, pid, i, n] = m; const k = +i, total = +n;
+  if (pid !== st.pid) { st.pid = pid; st.parts = {}; st.n = total;
+    $("#pieces").innerHTML = Array.from({length: total}, (_, x) => `<i data-p="${x + 1}"></i>`).join(""); }
+  if (st.parts[k] !== undefined) return;
+  st.parts[k] = m[4]; const got = Object.keys(st.parts).length;
+  const dot = $(`[data-p="${k}"]`); if (dot) dot.className = "got";
+  if (navigator.vibrate) navigator.vibrate(15);
+  $("#ring").textContent = `${got} of ${total} pieces`;
+  if (got < total) return;
+  st.done = true; $("#ring").textContent = "Got it. Opening the pack...";
+  try {
+    const text = Array.from({length: total}, (_, x) => st.parts[x + 1]).join("");
+    const bin = Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const json = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    stopScan();
+    if (navigator.vibrate) navigator.vibrate([120, 60, 220]);
+    if (await acceptPack(JSON.parse(json))) home(); else scanPack();
+  } catch (e) { toast("That pack did not read cleanly. Hold still and scan again."); stopScan(); scanPack(); }
+}
+function loadJsQR() { return new Promise((ok) => { if (window.jsQR) return ok();
+  const sc = document.createElement("script"); sc.src = "jsqr.js"; sc.onload = ok; sc.onerror = ok; document.head.append(sc); }); }
 
 async function newCapture(contractId) {
   if (expiredAt(PACK.expires_at)) { toast("This pack has expired. Ask John for a new one."); return home(); }
@@ -403,28 +484,48 @@ async function buildFile(cap) {
     captured_by: cap.captured_by, device: cap.device, claim_no_hint: cap.claim_no_hint, pack_id: cap.pack_id,
     copied_from: cap.copied_from || "", lines, new_scope: ns, observations: ob, photos};
 }
+async function sealOne(cap) {
+  const k = ((await kvGet("keys")) || {})[cap.pack_id];
+  if (!k) throw new Error("nokey");
+  const signed = JSON.stringify(await buildFile(cap));
+  return {format: FORMAT_CAPTURE, pack_id: cap.pack_id, measurer_id: k.id, signed, sig: await hmacHex(k.key, signed)};
+}
+async function shareFile(body, name, text) {
+  const file = new File([body], name, {type: "application/json"});
+  try {
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name, text}); return true; }
+  } catch (e) { if (e && e.name === "AbortError") return false; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove(); return true;
+}
 async function sendCapture(id) {
   const cap = await capGet(id); if (!cap) return;
-  const k = ((await kvGet("keys")) || {})[cap.pack_id];
-  if (!k) return toast("The pack this capture was made with is not on this phone. Ask John for a new pack.");
-  const signed = JSON.stringify(await buildFile(cap));
   let body;
-  try { body = JSON.stringify({format: FORMAT_CAPTURE, pack_id: cap.pack_id, measurer_id: k.id,
-    signed, sig: await hmacHex(k.key, signed)}); }
-  catch (e) { return toast("This phone could not sign the capture. Open the app from its https address and try again."); }
+  try { body = JSON.stringify(await sealOne(cap)); }
+  catch (e) { return toast(e.message === "nokey" ? "The pack this capture was made with is not on this phone. Ask John for a new pack."
+    : "This phone could not sign the capture. Open the app from its https address and try again."); }
   if (body.length > MAX_SEND_BYTES) return toast("Too many photos for one file. Send fewer photos per capture.");
   const name = `JBIX_capture_${cap.code}_claim${cap.claim_no_hint}_${cap.capture_id.slice(0, 8)}.json`;
-  const file = new File([body], name, {type: "application/json"});
-  let shared = false;
-  try {
-    if (navigator.canShare && navigator.canShare({files: [file]})) {
-      await navigator.share({files: [file], title: name, text: `JBIX site capture ${cap.code}, claim ${cap.claim_no_hint}. Save it in Banker Books, Subbies, Phone, Inbox.`});
-      shared = true;
-    }
-  } catch (e) { if (e && e.name === "AbortError") return toast("Not sent. It is still saved on this phone."); }
-  if (!shared) { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove(); shared = true; }
+  if (!await shareFile(body, name, `JBIX site capture ${cap.code}, claim ${cap.claim_no_hint}. Import it in Banker Books, Subbies, Phone.`))
+    return toast("Not sent. It is still saved on this phone.");
   if (!cap.sent_at) { cap.sent_at = now(); await capPut(cap); }
   toast("Sent. If it goes twice, the laptop books it once."); home();
+}
+/* 12.8: Send all. Every capture not sent yet, each signed with its own pack's code, in one file. */
+async function sendAll() {
+  const caps = (await capAll()).filter((c) => !c.sent_at);
+  if (!caps.length) return toast("Nothing waiting to send.");
+  const sealed = [], skipped = [];
+  for (const c of caps) { try { sealed.push(await sealOne(c)); } catch (e) { skipped.push(c.subby); } }
+  if (!sealed.length) return toast("None of these can be signed: their pack is not on this phone. Ask John for a new pack.");
+  const body = JSON.stringify({format: FORMAT_BUNDLE, made_at: now(), count: sealed.length, captures: sealed});
+  if (body.length > MAX_BUNDLE_BYTES) return toast("Too many photos for one file. Send some captures one at a time first.");
+  const who = (PACK && PACK.measurer ? PACK.measurer.name : "phone").replace(/[^A-Za-z0-9]+/g, "_");
+  const name = `JBIX_captures_${who}_${now().slice(0, 10)}_${sealed.length}.json`;
+  if (!await shareFile(body, name, `JBIX site captures: ${sealed.length} subbies. Import them in Banker Books, Subbies, Phone.`))
+    return toast("Not sent. Everything is still saved on this phone.");
+  const at = now();
+  for (const c of caps) if (!skipped.includes(c.subby)) { c.sent_at = at; await capPut(c); }
+  toast(`Sent ${sealed.length} capture(s) in one file.` + (skipped.length ? ` Not sent (old pack): ${skipped.join(", ")}.` : "")); home();
 }
 
 /* ---------- start ---------- */
