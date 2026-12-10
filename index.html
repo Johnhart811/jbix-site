@@ -496,7 +496,9 @@ async function sealOne(cap) {
 }
 /* Returns "shared" (the phone's share menu was used), "saved" (this browser can only save the file), or "" (cancelled). */
 async function shareFile(body, name, text) {
-  const file = new File([body], name, {type: "application/json"});
+  /* 12.10: Chrome on Android only shares everyday file types (pictures, PDF, text...). A .json file is refused, so the
+     capture goes as a .txt file. The contents are the same; Banker Books reads both. */
+  const file = new File([body], name, {type: "text/plain"});
   try {
     if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name, text}); return "shared"; }
   } catch (e) { if (e && e.name === "AbortError") return ""; }
@@ -509,7 +511,7 @@ function savedHelp(name) {
   box.innerHTML = `<div><b style="font-size:18px">Saved on this phone. Now send it to the laptop:</b>
     <ol><li>Tap <b>Download</b> if the phone asks.</li>
     <li>Open <b>LocalSend</b>, tap <b>Send</b>, then <b>File</b>.</li>
-    <li>Tap the search or Downloads, find <b>${esc(name.slice(0, 26))}...</b> and tap it.</li>
+    <li>Tap the <b>magnifying glass</b> at the top, type <b>JBIX</b>, and tap the newest file.</li>
     <li>Tap your <b>laptop</b>. Banker Books picks it up by itself.</li></ol>
     <p class="muted small">Easier next time: open this app in <b>Chrome</b> (make Chrome the phone's default browser, then add the app to the
     home screen from Chrome). Then Send all goes straight to LocalSend.</p>
@@ -523,7 +525,7 @@ async function sendCapture(id) {
   catch (e) { return toast(e.message === "nokey" ? "The pack this capture was made with is not on this phone. Ask John for a new pack."
     : "This phone could not sign the capture. Open the app from its https address and try again."); }
   if (body.length > MAX_SEND_BYTES) return toast("Too many photos for one file. Send fewer photos per capture.");
-  const name = `JBIX_capture_${cap.code}_claim${cap.claim_no_hint}_${cap.capture_id.slice(0, 8)}.json`;
+  const name = `JBIX_capture_${cap.code}_claim${cap.claim_no_hint}_${cap.capture_id.slice(0, 8)}.txt`;
   const how = await shareFile(body, name, `JBIX site capture ${cap.code}, claim ${cap.claim_no_hint}. Import it in Banker Books, Subbies, Phone.`);
   if (!how) return toast("Not sent. It is still saved on this phone.");
   if (!cap.sent_at) { cap.sent_at = now(); await capPut(cap); }
@@ -539,7 +541,7 @@ async function sendAll() {
   const body = JSON.stringify({format: FORMAT_BUNDLE, made_at: now(), count: sealed.length, captures: sealed});
   if (body.length > MAX_BUNDLE_BYTES) return toast("Too many photos for one file. Send some captures one at a time first.");
   const who = (PACK && PACK.measurer ? PACK.measurer.name : "phone").replace(/[^A-Za-z0-9]+/g, "_");
-  const name = `JBIX_captures_${who}_${now().slice(0, 10)}_${sealed.length}.json`;
+  const name = `JBIX_captures_${who}_${now().slice(0, 10)}_${sealed.length}.txt`;
   const how = await shareFile(body, name, `JBIX site captures: ${sealed.length} subbies. Import them in Banker Books, Subbies, Phone.`);
   if (!how) return toast("Not sent. Everything is still saved on this phone.");
   const at = now();
