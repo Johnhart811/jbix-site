@@ -66,6 +66,10 @@ button:disabled{opacity:.5}
 .pieces i{width:14px;height:14px;border-radius:50%;background:#d5dbe8;display:block;transition:background .25s,transform .25s}
 .pieces i.got{background:#1f9d55;transform:scale(1.15)}
 .big{width:100%;padding:16px;font-size:17px;margin:0 0 10px}
+.go{display:block;margin-top:8px;color:#fff;background:var(--navy2);border-radius:10px;padding:9px 12px;font-weight:700;text-align:center}
+.help{position:fixed;inset:0;background:rgba(15,22,45,.55);display:flex;align-items:flex-end;z-index:50}
+.help>div{background:#fff;border-radius:18px 18px 0 0;padding:20px 18px 26px;width:100%;max-height:85vh;overflow:auto}
+.help ol{margin:8px 0 0 20px;padding:0}.help li{margin:0 0 8px}
 .linkish{display:block;text-align:center;color:var(--navy2);text-decoration:underline;padding:6px;font-size:14px;width:100%;cursor:pointer}
 @media (prefers-reduced-motion:no-preference){.line,.card{transition:border-color .2s,box-shadow .2s}}
 </style>
@@ -205,7 +209,7 @@ async function home() {
     sub.onchange = () => { const cs = PACK.contracts.filter((c) => c.project === proj.value && c.subby === sub.value);
       $("#clist").innerHTML = `<label>3. Contract</label>` + cs.map((c) => `<button class="item" data-new="${c.contract_id}"><b>${esc(c.trade)}${c.unit ? ", " + esc(c.unit) : ""}</b>
         <span class="muted small">${esc(c.code)} &middot; claim ${c.next_claim_no}${FULL() ? ` &middot; ${R(c.paid_cents)} paid of ${R(c.value_cents)}${c.pay ? " &middot; " + esc(c.pay) : ""}` : ""}</span>
-        ${c.waiting_claim ? `<br><span class="pill flag">A claim is waiting for John</span>` : ""}</button>`).join("");
+        ${c.waiting_claim ? `<br><span class="pill flag">A claim is waiting for John</span>` : ""}<span class="go">Tap here to measure &rsaquo;</span></button>`).join("");
       $("#clist").querySelectorAll("[data-new]").forEach((b) => b.onclick = () => newCapture(+b.dataset.new)); };
   }
 }
@@ -490,12 +494,27 @@ async function sealOne(cap) {
   const signed = JSON.stringify(await buildFile(cap));
   return {format: FORMAT_CAPTURE, pack_id: cap.pack_id, measurer_id: k.id, signed, sig: await hmacHex(k.key, signed)};
 }
+/* Returns "shared" (the phone's share menu was used), "saved" (this browser can only save the file), or "" (cancelled). */
 async function shareFile(body, name, text) {
   const file = new File([body], name, {type: "application/json"});
   try {
-    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name, text}); return true; }
-  } catch (e) { if (e && e.name === "AbortError") return false; }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove(); return true;
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name, text}); return "shared"; }
+  } catch (e) { if (e && e.name === "AbortError") return ""; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
+  return "saved";
+}
+/* 12.9: this browser cannot share files (Samsung Internet), so the file was saved. Say exactly what to do next. */
+function savedHelp(name) {
+  const box = document.createElement("div"); box.className = "help";
+  box.innerHTML = `<div><b style="font-size:18px">Saved on this phone. Now send it to the laptop:</b>
+    <ol><li>Tap <b>Download</b> if the phone asks.</li>
+    <li>Open <b>LocalSend</b>, tap <b>Send</b>, then <b>File</b>.</li>
+    <li>Tap the search or Downloads, find <b>${esc(name.slice(0, 26))}...</b> and tap it.</li>
+    <li>Tap your <b>laptop</b>. Banker Books picks it up by itself.</li></ol>
+    <p class="muted small">Easier next time: open this app in <b>Chrome</b> (make Chrome the phone's default browser, then add the app to the
+    home screen from Chrome). Then Send all goes straight to LocalSend.</p>
+    <button class="big" id="helpok">OK</button></div>`;
+  document.body.append(box); box.querySelector("#helpok").onclick = () => box.remove();
 }
 async function sendCapture(id) {
   const cap = await capGet(id); if (!cap) return;
@@ -505,10 +524,10 @@ async function sendCapture(id) {
     : "This phone could not sign the capture. Open the app from its https address and try again."); }
   if (body.length > MAX_SEND_BYTES) return toast("Too many photos for one file. Send fewer photos per capture.");
   const name = `JBIX_capture_${cap.code}_claim${cap.claim_no_hint}_${cap.capture_id.slice(0, 8)}.json`;
-  if (!await shareFile(body, name, `JBIX site capture ${cap.code}, claim ${cap.claim_no_hint}. Import it in Banker Books, Subbies, Phone.`))
-    return toast("Not sent. It is still saved on this phone.");
+  const how = await shareFile(body, name, `JBIX site capture ${cap.code}, claim ${cap.claim_no_hint}. Import it in Banker Books, Subbies, Phone.`);
+  if (!how) return toast("Not sent. It is still saved on this phone.");
   if (!cap.sent_at) { cap.sent_at = now(); await capPut(cap); }
-  toast("Sent. If it goes twice, the laptop books it once."); home();
+  home(); if (how === "saved") savedHelp(name); else toast("Sent. If it goes twice, the laptop books it once.");
 }
 /* 12.8: Send all. Every capture not sent yet, each signed with its own pack's code, in one file. */
 async function sendAll() {
@@ -521,11 +540,13 @@ async function sendAll() {
   if (body.length > MAX_BUNDLE_BYTES) return toast("Too many photos for one file. Send some captures one at a time first.");
   const who = (PACK && PACK.measurer ? PACK.measurer.name : "phone").replace(/[^A-Za-z0-9]+/g, "_");
   const name = `JBIX_captures_${who}_${now().slice(0, 10)}_${sealed.length}.json`;
-  if (!await shareFile(body, name, `JBIX site captures: ${sealed.length} subbies. Import them in Banker Books, Subbies, Phone.`))
-    return toast("Not sent. Everything is still saved on this phone.");
+  const how = await shareFile(body, name, `JBIX site captures: ${sealed.length} subbies. Import them in Banker Books, Subbies, Phone.`);
+  if (!how) return toast("Not sent. Everything is still saved on this phone.");
   const at = now();
   for (const c of caps) if (!skipped.includes(c.subby)) { c.sent_at = at; await capPut(c); }
-  toast(`Sent ${sealed.length} capture(s) in one file.` + (skipped.length ? ` Not sent (old pack): ${skipped.join(", ")}.` : "")); home();
+  await home();
+  if (how === "saved") savedHelp(name);
+  else toast(`Sent ${sealed.length} capture(s) in one file.` + (skipped.length ? ` Not sent (old pack): ${skipped.join(", ")}.` : ""));
 }
 
 /* ---------- start ---------- */
