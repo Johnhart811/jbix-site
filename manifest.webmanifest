@@ -1,0 +1,12 @@
+{
+  "name": "JBIX Site Capture",
+  "short_name": "JBIX Site",
+  "description": "Measure subcontractor progress on site, offline. Banker Books checks every sum.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6fa",
+  "theme_color": "#1d2a52",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]
+}
