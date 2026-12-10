@@ -500,7 +500,8 @@ async function shareFile(body, name, text) {
      capture goes as a .txt file. The contents are the same; Banker Books reads both. */
   const file = new File([body], name, {type: "text/plain"});
   try {
-    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name, text}); return "shared"; }
+    /* 12.11: the file only. LocalSend saved the message text as a second, junk .txt file next to the capture. */
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file]}); return "shared"; }
   } catch (e) { if (e && e.name === "AbortError") return ""; }
   const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
   return "saved";
