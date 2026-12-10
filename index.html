@@ -68,8 +68,11 @@ button:disabled{opacity:.5}
 <script>
 "use strict";
 /* JBIX Site Capture (release 12). Offline-first: the pack and every capture are kept in IndexedDB on this phone.
-   Nothing here is a payment. Banker Books checks every sum; Carien checks the claim; John approves. */
-const FORMAT_CAPTURE = "jbix-subby-capture/1", FORMAT_PACK = "jbix-subby-pack/1";
+   Nothing here is a payment. Banker Books checks every sum; Carien checks the claim; John approves.
+   Release 12.7: each pack belongs to one person and carries their own code. Every capture is signed with it when it is
+   sent, so Banker Books knows who measured and refuses anything from a revoked person. A pack works for 31 days.
+   A staff pack has no rand amounts in it, so the phone shows only the previous and current % and quantities. */
+const FORMAT_CAPTURE = "jbix-subby-capture/2", FORMAT_PACK = "jbix-subby-pack/2";
 const MAX_SEND_BYTES = 35 * 1024 * 1024;
 const $ = (s, r) => (r || document).querySelector(s);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -79,6 +82,15 @@ const pct = (bp) => (Math.round(bp) / 100).toFixed(2).replace(/\.?0+$/, "") + "%
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
 const now = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const FULL = () => !!(PACK && PACK.measurer && PACK.measurer.view === "full");
+const expiredAt = (iso) => !!iso && new Date() > new Date(String(iso).replace(" ", "T"));
+const day = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${d}/${m}/${y}`; };
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function hmacHex(keyHex, text) {
+  const raw = new Uint8Array(keyHex.match(/../g).map((h) => parseInt(h, 16)));
+  const k = await crypto.subtle.importKey("raw", raw, {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(text)));
+}
 function toast(t) { const x = document.createElement("div"); x.className = "toast"; x.textContent = t; document.body.append(x); setTimeout(() => x.remove(), 3200); }
 
 /* ---------- storage: IndexedDB (survives closing the app and restarting the phone) ---------- */
@@ -107,7 +119,8 @@ backBtn.onclick = () => { if (SCREEN === "capture") home(); else home(); };
 /* ---------- the maths (Banker Books does the real sums; this is what it will work out) ---------- */
 function lineCalc(l, e) {
   const prevQ = l.accepted_qty_milli || 0, prevBp = l.accepted_bp || 0;
-  const done = (bp, q) => (l.basis === "pct") ? Math.round(l.value_cents * bp / 10000) : Math.round(l.value_cents * q / l.qty_milli);
+  const V = l.value_cents || 0;           /* a staff pack has no amounts: nothing to show, the books do the sums */
+  const done = (bp, q) => (l.basis === "pct") ? Math.round(V * bp / 10000) : Math.round(V * q / l.qty_milli);
   let toQ = prevQ, toBp = prevBp, flag = "";
   if (l.basis === "pct") {
     if (e && e.value !== "" && e.value != null) { toBp = Math.round(parseFloat(String(e.value).replace(",", ".")) * 100); if (isNaN(toBp)) toBp = prevBp; }
@@ -140,10 +153,13 @@ async function home() {
   if (!PACK) {
     h += `<div class="card empty"><b>No contracts on this phone yet.</b><p class="muted">On the laptop, Banker Books, Subbies: press
       <b>Make the phone pack</b>. Send the file to this phone (WhatsApp, email or OneDrive), then load it here.</p></div>`;
+  } else if (expiredAt(PACK.expires_at)) {
+    h += `<div class="card"><div class="warn"><b>This phone pack expired on ${esc(day(PACK.expires_at))}.</b> You cannot start a new
+      capture with it. Ask John for a new pack and load it below. Captures already saved can still be sent for 7 days.</div></div>`;
   } else {
     const projects = [...new Set(PACK.contracts.map((c) => c.project))];
-    h += `<div class="card"><div class="muted small">Phone pack of ${esc(PACK.made_at.slice(0, 16))}, ${PACK.contracts.length} approved
-      contract(s). Load a new pack after John approves a claim, so the accepted progress is up to date.</div>
+    h += `<div class="card"><div class="muted small">Pack for <b>${esc(PACK.measurer.name)}</b>, works until ${esc(day(PACK.expires_at))}.
+      ${PACK.contracts.length} approved contract(s). Load a new pack after John approves a claim, so the accepted progress is up to date.</div>
       <label for="proj">1. Project</label><select id="proj"><option value="">Choose the project</option>
       ${projects.map((p) => `<option>${esc(p)}</option>`).join("")}</select>
       <label for="sub">2. Subcontractor</label><select id="sub" disabled><option value="">Choose the project first</option></select>
@@ -171,7 +187,7 @@ async function home() {
       $("#clist").innerHTML = ""; };
     sub.onchange = () => { const cs = PACK.contracts.filter((c) => c.project === proj.value && c.subby === sub.value);
       $("#clist").innerHTML = `<label>3. Contract</label>` + cs.map((c) => `<button class="item" data-new="${c.contract_id}"><b>${esc(c.trade)}${c.unit ? ", " + esc(c.unit) : ""}</b>
-        <span class="muted small">${esc(c.code)} &middot; claim ${c.next_claim_no} &middot; ${R(c.paid_cents)} paid of ${R(c.value_cents)}${c.pay ? " &middot; " + esc(c.pay) : ""}</span>
+        <span class="muted small">${esc(c.code)} &middot; claim ${c.next_claim_no}${FULL() ? ` &middot; ${R(c.paid_cents)} paid of ${R(c.value_cents)}${c.pay ? " &middot; " + esc(c.pay) : ""}` : ""}</span>
         ${c.waiting_claim ? `<br><span class="pill flag">A claim is waiting for John</span>` : ""}</button>`).join("");
       $("#clist").querySelectorAll("[data-new]").forEach((b) => b.onclick = () => newCapture(+b.dataset.new)); };
   }
@@ -181,18 +197,24 @@ async function loadPack(ev) {
   const f = ev.target.files[0]; if (!f) return;
   try {
     const p = JSON.parse(await f.text());
-    if (p.format !== FORMAT_PACK || !Array.isArray(p.contracts)) throw new Error("not a phone pack");
-    await kvSet("pack", p); toast(`Loaded ${p.contracts.length} approved contract(s).`); home();
+    if (p.format === "jbix-subby-pack/1") return toast("That is an old pack without a personal code. Ask John for a new pack.");
+    if (p.format !== FORMAT_PACK || !Array.isArray(p.contracts) || !p.measurer || !/^[0-9a-f]{64}$/.test(p.key || "")) throw new Error("not a phone pack");
+    if (expiredAt(p.expires_at)) return toast(`That pack expired on ${day(p.expires_at)}. Ask John for a new one.`);
+    const keys = (await kvGet("keys")) || {};
+    keys[p.pack_id] = {key: p.key, id: p.measurer.id, name: p.measurer.name, expires_at: p.expires_at};   /* kept so saved captures can still be signed */
+    await kvSet("keys", keys); await kvSet("pack", p);
+    toast(`Loaded ${p.contracts.length} approved contract(s) for ${p.measurer.name}.`); home();
   } catch (e) { toast("That file is not a JBIX phone pack."); }
 }
 
 async function newCapture(contractId) {
+  if (expiredAt(PACK.expires_at)) { toast("This pack has expired. Ask John for a new one."); return home(); }
   const c = PACK.contracts.find((x) => x.contract_id === contractId);
   const open = (await capAll()).find((x) => x.contract_id === contractId && !x.sent_at);
   if (open) { toast("You already have an unsent capture for this contract. It is opened."); return openCapture(open.capture_id); }
   const cap = {format: FORMAT_CAPTURE, capture_id: uid(), contract_id: c.contract_id, code: c.code, subby: c.subby, trade: c.trade,
     project: c.project, unit: c.unit, claim_no_hint: c.next_claim_no, pack_id: PACK.pack_id, created: now(), updated: now(),
-    captured_by: (await kvGet("who")) || "", device: navigator.userAgent.slice(0, 80), entries: {}, new_scope: [], observations: [], sent_at: ""};
+    captured_by: PACK.measurer.name, device: navigator.userAgent.slice(0, 80), entries: {}, new_scope: [], observations: [], sent_at: ""};
   await capPut(cap); openCapture(cap.capture_id);
 }
 
@@ -204,13 +226,17 @@ async function openCapture(id) {
   const c = contractOf(cap);
   if (!c) { toast("This contract is not in the phone pack any more. Load a newer pack."); return home(); }
   CUR = cap; SCREEN = "capture"; backBtn.hidden = false; $("#title").textContent = `${cap.subby}, claim ${cap.claim_no_hint}`;
-  const locked = !!cap.sent_at;
-  let h = `<div class="card"><b>${esc(c.trade)}</b> &middot; ${esc(c.project)} ${esc(c.unit || "")} &middot; ${esc(c.code)}${c.pay ? `<br><b>${esc(c.pay[0].toUpperCase() + c.pay.slice(1))}</b>` : ""}
-    <div class="muted small">Claim ${cap.claim_no_hint} is a draft until Carien checks it and John approves it. Enter what you measured;
-    the app shows what Banker Books will work out.</div>
-    ${locked ? `<div class="warn" style="margin-top:8px">Sent on ${esc(cap.sent_at.slice(0, 16))}. It is locked so the laptop and the
-    phone stay the same. To change it, make a corrected copy.</div><button class="ghost" id="copy" style="width:100%">Make a corrected copy</button>` : ""}
-    <label for="who">Measured by</label><input id="who" value="${esc(cap.captured_by)}" ${locked ? "disabled" : ""} placeholder="Your name"></div>`;
+  const keys = (await kvGet("keys")) || {}, kinfo = keys[cap.pack_id];
+  const stale = !cap.sent_at && (!kinfo || expiredAt(kinfo.expires_at));       /* its pack expired: send only, no changes */
+  const locked = !!cap.sent_at || stale;
+  const canCopy = !!cap.sent_at && !expiredAt(PACK.expires_at);
+  let h = `<div class="card"><b>${esc(c.trade)}</b> &middot; ${esc(c.project)} ${esc(c.unit || "")} &middot; ${esc(c.code)}${FULL() && c.pay ? `<br><b>${esc(c.pay[0].toUpperCase() + c.pay.slice(1))}</b>` : ""}
+    <div class="muted small">Claim ${cap.claim_no_hint} is a draft until Carien checks it and John approves it. Enter what you measured${FULL() ? "; the app shows what Banker Books will work out" : ". Banker Books works out every amount"}.</div>
+    ${cap.sent_at ? `<div class="warn" style="margin-top:8px">Sent on ${esc(cap.sent_at.slice(0, 16))}. It is locked so the laptop and the
+    phone stay the same. To change it, make a corrected copy.</div>${canCopy ? `<button class="ghost" id="copy" style="width:100%">Make a corrected copy</button>` : ""}` : ""}
+    ${stale ? `<div class="warn" style="margin-top:8px">The pack this capture was made with has expired. It can no longer be changed.
+    Send it now: the books accept it for 7 days after the pack expired.</div>` : ""}
+    <label for="who">Measured by</label><input id="who" value="${esc(cap.captured_by)}" disabled></div>`;
   let band = null;
   for (const l of c.lines) {
     if (l.stage && l.stage !== band) { h += `<div class="band">${esc(l.stage)}</div>`; band = l.stage; }
@@ -223,7 +249,7 @@ async function openCapture(id) {
       ${locked ? "" : `<button class="ghost" data-delns="${i}" style="margin-top:8px">Remove</button>`}</div>`).join("")}
     ${locked ? "" : `<label>Area</label><input id="ns-area" placeholder="For example Patio">
     <div class="row"><div><label>Work item</label><input id="ns-item" list="items" placeholder="Floor tiles"></div><div style="flex:.6"><label>Unit</label><input id="ns-unit" placeholder="m²"></div></div>
-    <datalist id="items">${(c.rates || []).map((r) => `<option value="${esc(r.item)}">`).join("")}</datalist>
+    <datalist id="items">${[...new Set((c.rates || []).map((r) => r.item))].map((i) => `<option value="${esc(i)}">`).join("")}</datalist>
     <label>Measured quantity</label><input id="ns-qty" inputmode="decimal"><label>Note</label><input id="ns-note">
     <label class="addphoto">Add photo<input type="file" accept="image/*" capture="environment" id="ns-photo"></label><span id="ns-ph" class="muted small"></span>
     <button class="ghost" id="ns-add" style="width:100%;margin-top:10px">Add new scope</button>`}</div>`;
@@ -232,11 +258,11 @@ async function openCapture(id) {
     ${locked ? "" : `<label>Observation</label><textarea id="ob-text" placeholder="Dirty site, damage, access problems..."></textarea>
     <label class="addphoto">Add photo<input type="file" accept="image/*" capture="environment" id="ob-photo"></label><span id="ob-ph" class="muted small"></span>
     <button class="ghost" id="ob-add" style="width:100%;margin-top:10px">Add observation</button>`}</div>`;
-  h += `<div class="total"><div class="small">Measured work this week (estimate, Banker Books checks it)</div><div class="v" id="tot">R 0.00</div>
-    <div class="small" id="totn"></div></div>`;
+  h += FULL() ? `<div class="total"><div class="small">Measured work this week (estimate, Banker Books checks it)</div><div class="v" id="tot">R 0.00</div>
+    <div class="small" id="totn"></div></div>` : `<div class="total"><div class="small">Measured this week</div><div class="small" id="totn"></div></div>`;
   app.innerHTML = h;
   bottom.hidden = false;
-  bottom.innerHTML = locked ? `<button class="ghost" id="bhome">Done</button><button id="bsend">Send again</button>`
+  bottom.innerHTML = locked ? `<button class="ghost" id="bhome">Done</button><button id="bsend">${cap.sent_at ? "Send again" : "Send"}</button>`
     : `<button class="ghost" id="bsave">Save</button><button id="bsend">Save and send</button>`;
   wire(c, cap, locked); total(c, cap); thumbsAll(cap);
 }
@@ -262,15 +288,15 @@ function lineCard(c, l, e, locked) {
   }
   const q = (m) => `${qty(m)} ${esc(unit)}`;
   return `<div class="line ${k.flag ? "bad" : k.moved ? "moved" : ""}" id="L${l.line_no}">
-    <div class="t">${esc(whereTxt)}</div><div class="muted small">${esc(l.calc || "")}</div>
+    <div class="t">${esc(whereTxt)}</div>${FULL() && l.calc ? `<div class="muted small">${esc(l.calc)}</div>` : ""}
     <div class="bar"><i style="width:${Math.min(100, k.toBp / 100)}%" class="now"></i><i style="width:${Math.min(100, k.prevBp / 100)}%"></i></div>
-    <div class="grid"><span>Contract</span><b>${q(l.qty_milli)} &middot; ${R(l.value_cents)}</b>
+    <div class="grid"><span>Contract</span><b>${q(l.qty_milli)}${FULL() ? " &middot; " + R(l.value_cents) : ""}</b>
       <span>Accepted before</span><b>${qtyLine ? q(k.prevQ) + " &middot; " : ""}${pct(k.prevBp)}</b>
       <span>Added this claim</span><b data-add="${l.line_no}">${qtyLine ? q(k.addQ) + " &middot; " : ""}${pct(k.addBp)}</b>
       <span>Total to date</span><b data-to="${l.line_no}">${qtyLine ? q(k.toQ) + " &middot; " : ""}${pct(k.toBp)}</b>
       <span>Still to do</span><b data-rem="${l.line_no}">${qtyLine ? q(k.remQ) + " &middot; " : ""}${pct(k.remBp)}</b></div>
     ${input}
-    <div class="claim ${k.claim ? "" : "zero"}" data-cl="${l.line_no}">${k.claim ? "This claim: " + R(k.claim) : "Nothing claimed on this line"}</div>
+    ${FULL() ? `<div class="claim ${k.claim ? "" : "zero"}" data-cl="${l.line_no}">${k.claim ? "This claim: " + R(k.claim) : "Nothing claimed on this line"}</div>` : ""}
     <div class="flagtxt" data-fl="${l.line_no}">${esc(k.flag)}</div>
     <label>Note</label><input data-note="${l.line_no}" value="${esc(e.note || "")}" ${locked ? "disabled" : ""} placeholder="Optional">
     <div class="thumbs" data-ph="L${l.line_no}"></div>
@@ -284,7 +310,7 @@ function refreshLine(c, cap, no) {
   card.querySelector(`[data-add="${no}"]`).textContent = (qtyLine ? q(k.addQ) + " · " : "") + pct(k.addBp);
   card.querySelector(`[data-to="${no}"]`).textContent = (qtyLine ? q(k.toQ) + " · " : "") + pct(k.toBp);
   card.querySelector(`[data-rem="${no}"]`).textContent = (qtyLine ? q(k.remQ) + " · " : "") + pct(k.remBp);
-  const cl = card.querySelector(`[data-cl="${no}"]`); cl.className = "claim " + (k.claim ? "" : "zero"); cl.textContent = k.claim ? "This claim: " + R(k.claim) : "Nothing claimed on this line";
+  const cl = card.querySelector(`[data-cl="${no}"]`); if (cl) { cl.className = "claim " + (k.claim ? "" : "zero"); cl.textContent = k.claim ? "This claim: " + R(k.claim) : "Nothing claimed on this line"; }
   card.querySelector(`[data-fl="${no}"]`).textContent = k.flag;
   const bars = card.querySelectorAll(".bar i"); bars[0].style.width = Math.min(100, k.toBp / 100) + "%";
   total(c, cap);
@@ -293,7 +319,7 @@ function refreshLine(c, cap, no) {
 function total(c, cap) {
   let sum = 0, n = 0, flags = 0;
   for (const l of c.lines) { const k = lineCalc(l, cap.entries[l.line_no] || {}); sum += k.claim; if (k.moved) n++; if (k.flag) flags++; }
-  $("#tot").textContent = R(sum);
+  if ($("#tot")) $("#tot").textContent = R(sum);
   $("#totn").textContent = `${n} line(s) moved forward` + (flags ? `, ${flags} flagged for John` : "") + (cap.new_scope.length ? `, ${cap.new_scope.length} new scope item(s) for review (not in this amount)` : "");
 }
 
@@ -303,11 +329,11 @@ function autosave(cap) { clearTimeout(saveTimer); saveTimer = setTimeout(async (
 function wire(c, cap, locked) {
   if (locked) {
     $("#bhome").onclick = home; $("#bsend").onclick = () => sendCapture(cap.capture_id);
-    $("#copy").onclick = async () => { const n = JSON.parse(JSON.stringify(cap)); n.capture_id = uid(); n.sent_at = ""; n.created = now(); n.updated = now();
-      n.copied_from = cap.capture_id; await copyPhotos(cap, n); await capPut(n); toast("Corrected copy made. Send it; Carien uses the newest one."); openCapture(n.capture_id); };
+    if ($("#copy")) $("#copy").onclick = async () => { const n = JSON.parse(JSON.stringify(cap)); n.capture_id = uid(); n.sent_at = ""; n.created = now(); n.updated = now();
+      n.copied_from = cap.capture_id; n.pack_id = PACK.pack_id; n.captured_by = PACK.measurer.name;
+      await copyPhotos(cap, n); await capPut(n); toast("Corrected copy made. Send it; Carien uses the newest one."); openCapture(n.capture_id); };
     return;
   }
-  $("#who").oninput = (ev) => { cap.captured_by = ev.target.value; kvSet("who", ev.target.value); autosave(cap); };
   app.querySelectorAll("[data-v]").forEach((inp) => inp.oninput = () => { const no = +inp.dataset.v; cap.entries[no] = Object.assign(cap.entries[no] || {}, {value: inp.value.trim()});
     refreshLine(c, cap, no); autosave(cap); });
   app.querySelectorAll("[data-note]").forEach((inp) => inp.oninput = () => { const no = +inp.dataset.note; cap.entries[no] = Object.assign(cap.entries[no] || {}, {note: inp.value}); autosave(cap); });
@@ -379,7 +405,13 @@ async function buildFile(cap) {
 }
 async function sendCapture(id) {
   const cap = await capGet(id); if (!cap) return;
-  const body = JSON.stringify(await buildFile(cap));
+  const k = ((await kvGet("keys")) || {})[cap.pack_id];
+  if (!k) return toast("The pack this capture was made with is not on this phone. Ask John for a new pack.");
+  const signed = JSON.stringify(await buildFile(cap));
+  let body;
+  try { body = JSON.stringify({format: FORMAT_CAPTURE, pack_id: cap.pack_id, measurer_id: k.id,
+    signed, sig: await hmacHex(k.key, signed)}); }
+  catch (e) { return toast("This phone could not sign the capture. Open the app from its https address and try again."); }
   if (body.length > MAX_SEND_BYTES) return toast("Too many photos for one file. Send fewer photos per capture.");
   const name = `JBIX_capture_${cap.code}_claim${cap.claim_no_hint}_${cap.capture_id.slice(0, 8)}.json`;
   const file = new File([body], name, {type: "application/json"});
