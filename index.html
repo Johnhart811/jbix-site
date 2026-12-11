@@ -27,6 +27,7 @@ select,input,textarea{width:100%;font:inherit;font-size:16px;color:var(--ink);pa
 textarea{min-height:70px}
 button{font:inherit;font-weight:650;border-radius:12px;min-height:48px;padding:10px 16px;border:1px solid var(--navy);background:var(--navy);color:#fff}
 button.ghost{background:#fff;color:var(--navy);border-color:#cfd4e2}button.red{background:var(--red);border-color:var(--red)}
+button.linkdel{display:block;width:auto;margin:12px auto 0;padding:6px 10px;background:none;border:none;color:var(--red);font-weight:600;text-decoration:underline;min-height:0}
 button:disabled{opacity:.5}
 .row{display:flex;gap:10px}.row>*{flex:1}
 .pill{display:inline-block;white-space:nowrap;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;background:#eef0f6;color:var(--ink2)}
@@ -122,6 +123,21 @@ const capGet = (id) => tx("captures", "readonly", (s) => s.get(id));
 const capPut = (c) => tx("captures", "readwrite", (s) => s.put(c));
 const photoPut = (p) => tx("photos", "readwrite", (s) => s.put(p));
 const photoGet = (id) => tx("photos", "readonly", (s) => s.get(id));
+const capDel = (id) => tx("captures", "readwrite", (s) => s.delete(id));
+const photoAll = () => tx("photos", "readonly", (s) => s.getAll());
+const photoDel = (id) => tx("photos", "readwrite", (s) => s.delete(id));
+const capPhotoIds = (c) => [...Object.values(c.entries || {}).flatMap((e) => e.photos || []), ...(c.new_scope || []).flatMap((n) => n.photos || []), ...(c.observations || []).flatMap((o) => o.photos || [])];
+/* 12.13: delete a capture from this phone. Only once it has been sent, so unsent work can never be lost by a tap.
+   Its photos go too, unless another capture on the phone still uses them. */
+async function deleteCapture(id) {
+  const cap = await capGet(id); if (!cap) return home();
+  if (!cap.sent_at) { toast("Send it first. Only sent captures can be deleted."); return; }
+  if (!confirm(`Delete ${cap.subby}, claim ${cap.claim_no_hint}, from this phone?\n\nIt was sent on ${cap.sent_at.slice(0, 16)}. Deleting it here does not touch the laptop.`)) return;
+  await capDel(id);
+  const keep = new Set((await capAll()).flatMap(capPhotoIds));
+  for (const p of await photoAll()) if (p.capture_id === id && !keep.has(p.id)) await photoDel(p.id);
+  toast("Deleted from this phone."); home();
+}
 
 /* ---------- state ---------- */
 let PACK = null, CUR = null, SCREEN = "home";
@@ -192,7 +208,8 @@ async function home() {
       <span class="muted small">Claim ${esc(c.claim_no_hint)} &middot; ${esc(c.updated.slice(0, 16))}</span></div>
       <div style="flex:0 0 auto;text-align:right"><span class="pill ${c.sent_at ? "sent" : "saved"}">${c.sent_at ? "Sent " + esc(c.sent_at.slice(5, 16)) : "Saved on phone"}</span></div></div>
       <div class="row" style="margin-top:10px"><button class="ghost" data-open="${esc(c.capture_id)}">${c.sent_at ? "View" : "Continue"}</button>
-      <button data-send="${esc(c.capture_id)}">${c.sent_at ? "Send again" : "Send"}</button></div></div>`).join("");
+      <button data-send="${esc(c.capture_id)}">${c.sent_at ? "Send again" : "Send"}</button></div>
+      ${c.sent_at ? `<button class="linkdel" data-del="${esc(c.capture_id)}">Delete from this phone</button>` : ""}</div>`).join("");
   }
   h += `<p class="muted small" style="text-align:center">Works with no signal. Everything is saved on this phone until you send it.</p>`;
   app.innerHTML = h;
@@ -201,6 +218,7 @@ async function home() {
   if ($("#sendall")) $("#sendall").onclick = sendAll;
   app.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => openCapture(b.dataset.open));
   app.querySelectorAll("[data-send]").forEach((b) => b.onclick = () => sendCapture(b.dataset.send));
+  app.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => deleteCapture(b.dataset.del));
   if (PACK) {
     const proj = $("#proj"), sub = $("#sub");
     proj.onchange = () => { const list = [...new Set(PACK.contracts.filter((c) => c.project === proj.value).map((c) => c.subby))].sort();

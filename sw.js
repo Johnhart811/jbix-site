@@ -1,6 +1,6 @@
 // JBIX Site Capture: the app works with no signal. The app files are cached on first open; captures live in
 // IndexedDB on the phone, never in this cache. Bump VERSION when the app files change.
-const VERSION = "jbix-site-v7";   // 12.11: share the capture file only (no extra text file)
+const VERSION = "jbix-site-v8";   // 12.13: delete a sent capture from the phone
 const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./jsqr.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
