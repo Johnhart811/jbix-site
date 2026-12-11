@@ -146,6 +146,19 @@ function setNet() { const n = $("#net"); n.textContent = navigator.onLine ? "Onl
 addEventListener("online", setNet); addEventListener("offline", setNet);
 backBtn.onclick = () => { if (SCREEN === "capture") home(); else home(); };
 
+/* ---------- 12.15 (John 11/12/2026): new work speaks the subby's own trade ---------- */
+const NS_UNITS = ["m²", "m", "lin. m", "m³", "each", "door", "shower", "point", "tap", "block", "item", "sum"];   /* = Banker Books */
+const NS_EG = {Painter: ["Roof", "Roof timber"], Tiler: ["Patio", "Floor tiles"], Bricklayer: ["Boundary wall", "Face brick wall"],
+  Plasterer: ["Garage", "Internal plaster"], Carpenter: ["Roof", "Fascia and barge"], Paver: ["Walkway", "Paving"],
+  Plumber: ["Outside tap", "Point"], "General labour": ["Site", "Clean-up"], "": ["Patio", "Work item"]};
+function nsItems(c) {          /* the contract's agreed items first, then the trade's list (with items John kept) */
+  const out = [], seen = new Set();
+  for (const [i, u] of [...(c.rates || []).map((r) => [r.item, r.unit]), ...(c.trade_items || [])]) {
+    if (i && !seen.has(i.toLowerCase())) { seen.add(i.toLowerCase()); out.push([i, u || ""]); }
+  }
+  return out;
+}
+
 /* ---------- the maths (Banker Books does the real sums; this is what it will work out) ---------- */
 function lineCalc(l, e) {
   const prevQ = l.accepted_qty_milli || 0, prevBp = l.accepted_bp || 0;
@@ -157,6 +170,13 @@ function lineCalc(l, e) {
     if (toBp > 10000) flag = "More than 100%: record extra work as new scope for John.";
     if (toBp < prevBp) flag = "Lower than accepted before. It will be flagged for John, never paid back.";
     toQ = Math.round(l.qty_milli * toBp / 10000);
+  } else if (l.basis === "count" && e && e.kind === "to_date") {
+    /* 12.15: counted lines are entered as how many are done TO DATE (John 11/12/2026: "how many of 2 done").
+       Entries saved by an older app version have no kind and still mean "added this week" (next branch). */
+    if (e.value !== "" && e.value != null) { const n = parseFloat(String(e.value).replace(",", ".")); toQ = isNaN(n) ? prevQ : Math.round(n * 1000); }
+    if (toQ < prevQ) flag = "Lower than accepted before. It will be flagged for John, never paid back.";
+    else if (toQ % 1000) flag = "Only complete ones count. A part-done one is paid when it is complete.";
+    toBp = Math.round(toQ * 10000 / l.qty_milli);
   } else if (e && e.mode === "pct" && e.value !== "" && e.value != null) {
     const p = parseFloat(String(e.value).replace(",", ".")); toQ = isNaN(p) ? prevQ : Math.round(l.qty_milli * p / 100);
     if (toQ < prevQ) flag = "Lower than accepted before. It will be flagged for John, never paid back.";
@@ -350,9 +370,11 @@ async function openCapture(id) {
     ${cap.new_scope.map((n, i) => `<div class="line"><span class="pill flag">NEW SCOPE, REVIEW REQUIRED</span><div class="t" style="margin-top:6px">${esc(n.area)}: ${esc(n.item)}</div>
       <div class="muted small">${esc(n.qty)} ${esc(n.unit)}${n.note ? " &middot; " + esc(n.note) : ""}</div><div class="thumbs" data-ph="ns${i}"></div>
       ${locked ? "" : `<button class="ghost" data-delns="${i}" style="margin-top:8px">Remove</button>`}</div>`).join("")}
-    ${locked ? "" : `<label>Area</label><input id="ns-area" placeholder="For example Patio">
-    <div class="row"><div><label>Work item</label><input id="ns-item" list="items" placeholder="Floor tiles"></div><div style="flex:.6"><label>Unit</label><input id="ns-unit" placeholder="m²"></div></div>
-    <datalist id="items">${[...new Set((c.rates || []).map((r) => r.item))].map((i) => `<option value="${esc(i)}">`).join("")}</datalist>
+    ${locked ? "" : `<label>Area</label><input id="ns-area" placeholder="For example ${esc((NS_EG[c.trade] || NS_EG[""])[0])}">
+    <label>Work item</label><select id="ns-pick">${nsItems(c).map(([i, u]) => `<option value="${esc(i)}" data-unit="${esc(u)}">${esc(i)}${u ? " (" + esc(u) + ")" : ""}</option>`).join("")}
+      <option value="__other">Other: type it</option></select>
+    <div id="ns-other" hidden><label>Your work item</label><input id="ns-item" placeholder="For example ${esc((NS_EG[c.trade] || NS_EG[""])[1])}"></div>
+    <label>Unit</label><select id="ns-unit">${NS_UNITS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join("")}</select>
     <label>Measured quantity</label><input id="ns-qty" inputmode="decimal"><label>Note</label><input id="ns-note">
     <label class="addphoto">Add photo<input type="file" accept="image/*" capture="environment" id="ns-photo"></label><span id="ns-ph" class="muted small"></span>
     <button class="ghost" id="ns-add" style="width:100%;margin-top:10px">Add new scope</button>`}</div>`;
@@ -378,10 +400,16 @@ function lineCard(c, l, e, locked) {
   if (l.basis === "pct") {
     input = `<label>Current total completion % (to date)</label><input inputmode="decimal" data-v="${l.line_no}" value="${esc(e.value ?? "")}" placeholder="${pct(l.accepted_bp)} accepted" ${locked ? "disabled" : ""}>`;
   } else if (l.basis === "count") {
-    input = `<label>Complete ${esc(unit)}s added this week</label><div class="step"><button class="ghost" data-dec="${l.line_no}" ${locked ? "disabled" : ""}>-</button>
+    const old = e.value !== undefined && e.value !== "" && e.kind !== "to_date";   /* saved by an older app version */
+    const ofN = qty(l.qty_milli);
+    input = old ? `<label>Complete ${esc(unit)}s added this week</label><div class="step"><button class="ghost" data-dec="${l.line_no}" ${locked ? "disabled" : ""}>-</button>
       <input inputmode="numeric" data-v="${l.line_no}" value="${esc(e.value ?? "")}" placeholder="0" ${locked ? "disabled" : ""}>
       <button class="ghost" data-inc="${l.line_no}" ${locked ? "disabled" : ""}>+</button></div>
-      <div class="muted small">A part-done ${esc(unit)} is paid when it is complete. Note its state below.</div>`;
+      <div class="muted small">A part-done ${esc(unit)} is paid when it is complete. Note its state below.</div>`
+      : `<label>How many ${esc(unit)}s are done to date (of ${esc(ofN)})</label><div class="step"><button class="ghost" data-dec="${l.line_no}" data-base="${qty(l.accepted_qty_milli || 0)}" ${locked ? "disabled" : ""}>-</button>
+      <input inputmode="numeric" data-v="${l.line_no}" data-kind="to_date" value="${esc(e.value ?? "")}" placeholder="${esc(qty(l.accepted_qty_milli || 0))} accepted" ${locked ? "disabled" : ""}>
+      <button class="ghost" data-inc="${l.line_no}" data-base="${qty(l.accepted_qty_milli || 0)}" ${locked ? "disabled" : ""}>+</button></div>
+      <div class="muted small">Count only complete ${esc(unit)}s, ${esc(ofN)} on the contract. A part-done ${esc(unit)} is paid when it is complete. Note its state below.</div>`;
   } else {
     const m = e.mode === "pct";
     input = (allowPct ? `<div class="switch"><button data-mode="${l.line_no}:qty" class="${m ? "" : "on"}" ${locked ? "disabled" : ""}>Quantity added</button>
@@ -400,7 +428,7 @@ function lineCard(c, l, e, locked) {
       <span>Still to do</span><b data-rem="${l.line_no}">${qtyLine ? q(k.remQ) + " &middot; " : ""}${pct(k.remBp)}</b></div>
     ${input}
     ${FULL() ? `<div class="claim ${k.claim ? "" : "zero"}" data-cl="${l.line_no}">${k.claim ? "This claim: " + R(k.claim) : "Nothing claimed on this line"}</div>` : ""}
-    <div class="flagtxt" data-fl="${l.line_no}">${esc(k.flag)}</div>
+    <div class="flagtxt" data-fl="${l.line_no}">${esc(k.flag)}</div><div class="flagtxt" data-ord="${l.line_no}"></div>
     <label>Note</label><input data-note="${l.line_no}" value="${esc(e.note || "")}" ${locked ? "disabled" : ""} placeholder="Optional">
     <div class="thumbs" data-ph="L${l.line_no}"></div>
     ${locked ? "" : `<label class="addphoto">Add photo<input type="file" accept="image/*" capture="environment" data-photo="${l.line_no}"></label>`}</div>`;
@@ -419,7 +447,24 @@ function refreshLine(c, cap, no) {
   total(c, cap);
 }
 
+/* 12.15 (John 11/12/2026): a WARNING only. In one room, a later stage should not be further on than an earlier one
+   (1st coat 100% while preparation is 50%). The same check Banker Books shows on the claim. */
+function orderWarn(c, cap) {
+  const groups = {};
+  for (const l of [...c.lines].sort((a, b) => a.line_no - b.line_no)) {
+    if (!l.stage) continue; const key = (l.item || "") + "|" + (l.room || ""); (groups[key] = groups[key] || []).push(l);
+  }
+  const frac = (l) => { const k = lineCalc(l, cap.entries[l.line_no] || {}); return l.basis === "pct" ? k.toBp / 10000 : (l.qty_milli ? k.toQ / l.qty_milli : 0); };
+  const warn = {};
+  for (const ls of Object.values(groups)) for (let i = 1; i < ls.length; i++) {
+    const a = ls[i - 1], b = ls[i];
+    if (frac(b) > frac(a) + 1e-9) warn[b.line_no] = `Check: ${b.stage} is further on than ${a.stage} here.`;
+  }
+  app.querySelectorAll("[data-ord]").forEach((d) => d.textContent = warn[+d.dataset.ord] || "");
+}
+
 function total(c, cap) {
+  orderWarn(c, cap);
   let sum = 0, n = 0, flags = 0;
   for (const l of c.lines) { const k = lineCalc(l, cap.entries[l.line_no] || {}); sum += k.claim; if (k.moved) n++; if (k.flag) flags++; }
   if ($("#tot")) $("#tot").textContent = R(sum);
@@ -437,13 +482,18 @@ function wire(c, cap, locked) {
       await copyPhotos(cap, n); await capPut(n); toast("Corrected copy made. Send it; Carien uses the newest one."); openCapture(n.capture_id); };
     return;
   }
-  app.querySelectorAll("[data-v]").forEach((inp) => inp.oninput = () => { const no = +inp.dataset.v; cap.entries[no] = Object.assign(cap.entries[no] || {}, {value: inp.value.trim()});
+  app.querySelectorAll("[data-v]").forEach((inp) => inp.oninput = () => { const no = +inp.dataset.v; cap.entries[no] = Object.assign(cap.entries[no] || {}, {value: inp.value.trim()},
+      inp.dataset.kind ? {kind: inp.dataset.kind} : {});
     refreshLine(c, cap, no); autosave(cap); });
   app.querySelectorAll("[data-note]").forEach((inp) => inp.oninput = () => { const no = +inp.dataset.note; cap.entries[no] = Object.assign(cap.entries[no] || {}, {note: inp.value}); autosave(cap); });
-  const step = (no, d) => { const e = cap.entries[no] = cap.entries[no] || {}; const v = Math.max(0, (parseInt(e.value || "0", 10) || 0) + d); e.value = v ? String(v) : "";
+  const step = (no, d, base) => { const e = cap.entries[no] = cap.entries[no] || {};
+    if (base !== undefined) {           /* 12.15 to-date count: start from what was accepted, never below 0 */
+      e.kind = "to_date"; const cur = e.value !== undefined && e.value !== "" ? (parseInt(e.value, 10) || 0) : (parseInt(base, 10) || 0);
+      e.value = String(Math.max(0, cur + d));
+    } else { const v = Math.max(0, (parseInt(e.value || "0", 10) || 0) + d); e.value = v ? String(v) : ""; }
     $(`[data-v="${no}"]`).value = e.value; refreshLine(c, cap, no); autosave(cap); };
-  app.querySelectorAll("[data-inc]").forEach((b) => b.onclick = () => step(+b.dataset.inc, 1));
-  app.querySelectorAll("[data-dec]").forEach((b) => b.onclick = () => step(+b.dataset.dec, -1));
+  app.querySelectorAll("[data-inc]").forEach((b) => b.onclick = () => step(+b.dataset.inc, 1, b.dataset.base));
+  app.querySelectorAll("[data-dec]").forEach((b) => b.onclick = () => step(+b.dataset.dec, -1, b.dataset.base));
   app.querySelectorAll("[data-mode]").forEach((b) => b.onclick = async () => { const [no, m] = b.dataset.mode.split(":"); const e = cap.entries[+no] = cap.entries[+no] || {};
     if (e.mode !== m) { e.mode = m; e.value = ""; } cap.updated = now(); await capPut(cap); openCapture(cap.capture_id); });
   app.querySelectorAll("[data-photo]").forEach((inp) => inp.onchange = async () => { const no = +inp.dataset.photo; const id = await addPhoto(inp.files[0], cap);
@@ -451,7 +501,11 @@ function wire(c, cap, locked) {
   let nsPhotos = [], obPhotos = [];
   $("#ns-photo").onchange = async (ev) => { const id = await addPhoto(ev.target.files[0], cap); if (id) { nsPhotos.push(id); $("#ns-ph").textContent = `${nsPhotos.length} photo(s)`; } };
   $("#ob-photo").onchange = async (ev) => { const id = await addPhoto(ev.target.files[0], cap); if (id) { obPhotos.push(id); $("#ob-ph").textContent = `${obPhotos.length} photo(s)`; } };
-  $("#ns-add").onclick = async () => { const n = {area: $("#ns-area").value.trim(), item: $("#ns-item").value.trim(), unit: $("#ns-unit").value.trim(),
+  const pickUnit = () => { const o = $("#ns-pick").selectedOptions[0]; const other = $("#ns-pick").value === "__other";
+    $("#ns-other").hidden = !other; if (!other && o && o.dataset.unit) $("#ns-unit").value = o.dataset.unit; };
+  $("#ns-pick").onchange = pickUnit; pickUnit();
+  $("#ns-add").onclick = async () => { const pick = $("#ns-pick").value;
+    const n = {area: $("#ns-area").value.trim(), item: pick === "__other" ? $("#ns-item").value.trim() : pick, unit: $("#ns-unit").value.trim(),
       qty: $("#ns-qty").value.trim(), note: $("#ns-note").value.trim(), photos: nsPhotos};
     if (!n.area || !n.item || !n.unit || !(parseFloat(n.qty) > 0)) return toast("Give the area, the work item, its unit and the measured quantity.");
     cap.new_scope.push(n); cap.updated = now(); await capPut(cap); openCapture(cap.capture_id); };
